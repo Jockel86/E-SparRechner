@@ -1,7 +1,13 @@
 import datetime
 import html
+import re
 import requests
 import streamlit as st
+
+try:
+  from fpdf import FPDF  # Paket: fpdf2
+except ImportError:
+  FPDF = None
 
 st.set_page_config(
     page_title="E-Auto Ersparnisrechner", page_icon="⚡", layout="centered"
@@ -24,8 +30,9 @@ header[data-testid="stHeader"] {display: none;}
 .block-container {max-width: 30rem; padding: 1.1rem 1rem 3rem;}
 [data-testid="stCaptionContainer"] p {color: var(--leise) !important;}
 .kopf {display: flex; justify-content: space-between; align-items: baseline;
-       font-weight: 700; font-size: 1.05rem;}
-.kopf small {font-weight: 400; color: var(--leise); font-size: .8rem;}
+       font-weight: 700; font-size: clamp(.9rem, 4.2vw, 1.05rem);
+       white-space: nowrap; gap: .5rem;}
+.kopf small {font-weight: 400; color: var(--leise); font-size: .75rem;}
 
 /* Ergebnis: bleibt beim Scrollen oben stehen */
 .st-key-ergebnis, div:has(> .st-key-ergebnis) {
@@ -95,6 +102,15 @@ header[data-testid="stHeader"] {display: none;}
 [data-testid="stCheckbox"] label:has(input:checked) > div:first-of-type {
   background: var(--petrol) !important;}
 
+/* PDF-Knopf */
+[data-testid="stDownloadButton"] button {width: 100%; min-height: 3.3rem;
+  border-radius: 18px; border: none !important;
+  background: var(--petrol) !important;}
+[data-testid="stDownloadButton"] button p {color: #fff; font-weight: 600;
+  font-size: 1.05rem;}
+[data-testid="stElementContainer"]:has([data-testid="stDownloadButton"]),
+[data-testid="stDownloadButton"] {width: 100% !important;}
+
 /* Kostenvergleich */
 .posten {margin-top: .35rem;} .posten + .posten {margin-top: 1.2rem;}
 .zeile {display: flex; justify-content: space-between; gap: 1rem;
@@ -113,6 +129,7 @@ header[data-testid="stHeader"] {display: none;}
 # ADAC-Monatsmittel in €/Liter: (Super E10, Diesel)
 # Neuen Monat einfach unten anhängen, die Durchschnitte rechnen sich selbst.
 MONATSPREISE = {
+    "2025-12": (1.653, 1.598),
     "2026-01": (1.739, 1.692),
     "2026-02": (1.760, 1.722),
     "2026-03": (2.022, 2.164),
@@ -146,6 +163,67 @@ def historischer_schnitt(sorte, anzahl_monate):
   monate = sorted(MONATSPREISE)[-anzahl_monate:]
   preise = [MONATSPREISE[m][spalte] for m in monate]
   return round(sum(preise) / len(preise), 2), len(preise)
+
+
+def pdf_erstellen(titel, ergebnis_text, betrag, unterzeile, seiten, eingaben):
+  """Eine A4-Seite zum Ausdrucken, viel Weiß und wenig Druckerfarbe."""
+  pdf = FPDF(format="A4")
+  pdf.core_fonts_encoding = "windows-1252"  # für das €-Zeichen
+  pdf.set_margins(22, 20, 22)
+  pdf.set_auto_page_break(False)
+  pdf.add_page()
+  breite = pdf.epw
+
+  def text(inhalt, groesse, fett=False, farbe=(16, 35, 31), hoehe=7,
+           rechts=None):
+    pdf.set_text_color(*farbe)
+    pdf.set_font("Helvetica", "B" if fett else "", groesse)
+    # Zeichen, die die PDF-Schrift nicht kennt (z.B. Emojis), weglassen
+    sauber = inhalt.encode("cp1252", "ignore").decode("cp1252")
+    sauber = " ".join(sauber.split())
+    if rechts is None:
+      pdf.multi_cell(breite, hoehe, sauber, align="L",
+                     new_x="LMARGIN", new_y="NEXT")
+    else:
+      pdf.cell(breite * .65, hoehe, sauber)
+      pdf.cell(breite * .35, hoehe, rechts, align="R",
+               new_x="LMARGIN", new_y="NEXT")
+
+  leise = (91, 107, 102)
+  text("E-Auto vs. Verbrenner", 20, True, hoehe=10)
+  text(f"Auswertung: {titel[:80]}", 12, farbe=leise)
+  pdf.ln(9)
+  text(ergebnis_text, 12, farbe=leise)
+  text(betrag, 36, True, (11, 59, 54), hoehe=16)
+  text(unterzeile, 12, farbe=leise)
+  pdf.ln(10)
+
+  text("Kostenvergleich", 14, True, hoehe=9)
+  groesster = max([summe for _, summe, _, _ in seiten] + [0.01])
+  for name, summe, farbe, teile in seiten:
+    pdf.ln(2)
+    text(name, 12, True, rechts=f"{zahl(summe)} €")
+    pdf.set_fill_color(*farbe)
+    pdf.rect(pdf.l_margin, pdf.y + 1,
+             max(1.0, max(0.0, summe) / groesster * breite), 3.5, "F")
+    pdf.ln(6)
+    for teil, wert in teile:
+      text(teil, 11, farbe=leise, rechts=f"{zahl(wert)} €")
+  pdf.ln(9)
+
+  text("Damit wurde gerechnet", 14, True, hoehe=9)
+  pdf.set_draw_color(215, 222, 219)
+  for name, wert in eingaben:
+    text(name, 11, hoehe=8, rechts=wert)
+    pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + breite, pdf.y)
+
+  pdf.set_y(-22)
+  text(
+      f"Erstellt am {datetime.date.today():%d.%m.%Y}."
+      " Entwickelt von Jochen Vortkamp.",
+      9, farbe=leise,
+  )
+  return bytes(pdf.output())
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -210,10 +288,14 @@ erster_start = "kraftstoffpreis" not in st.session_state
 STANDARDWERTE = {
     "label_monat": f"{MONATE[heute.month - 1]} {heute.year}",
     "label_jahr": str(heute.year),
-    "label_gesamt": "Gesamter Zeitraum",
+    "label_gesamt": "Gesamt",
     "kwh_monat": 250.0,
     "kwh_jahr": 3000.0,
     "kwh_gesamt": 10000.0,
+    "eingabe_art": "kWh geladen",
+    "km_monat": 1250.0,
+    "km_jahr": 15000.0,
+    "km_gesamt": 50000.0,
     "anzahl_jahre": 2.0,
     "sorte": "Benzin",
     "preisquelle": HEUTE,
@@ -253,27 +335,29 @@ with st.container(key="karte_zeitraum"):
       label_visibility="collapsed",
       key="zeitraum_modus",
   )
+  eingabe_art = st.radio(
+      "Was kennst du?",
+      ["kWh geladen", "km gefahren"],
+      horizontal=True,
+      key="eingabe_art",
+  )
+  nach_km = eingabe_art == "km gefahren"
   links, rechts = st.columns([1.35, 1])
-  if modus == "Monat":
-    zeit_label = links.text_input("Monat", key="label_monat")
-    kwh = rechts.number_input(
-        "Geladene kWh", min_value=0.0, format="%.1f", key="kwh_monat"
+  feld = {"Monat": "monat", "Jahr": "jahr", "Gesamt": "gesamt"}[modus]
+  # Bei "Gesamt" sind Jahre nur für THG-Quote und Kfz-Steuer nötig
+  jahre = {"Monat": 1 / 12, "Jahr": 1.0, "Gesamt": None}[modus]
+  zeit_label = links.text_input(
+      "Bezeichnung" if modus == "Gesamt" else modus, key=f"label_{feld}"
+  )
+  if nach_km:
+    km = rechts.number_input(
+        "Gefahrene km", min_value=0.0, step=1.0, format="%.0f",
+        key=f"km_{feld}",
     )
-    jahre = 1 / 12
-  elif modus == "Jahr":
-    zeit_label = links.text_input("Jahr", key="label_jahr")
-    kwh = rechts.number_input(
-        "Geladene kWh", min_value=0.0, format="%.1f", key="kwh_jahr"
-    )
-    jahre = 1.0
   else:
-    jahre = links.number_input(
-        "Anzahl Jahre", min_value=0.25, step=0.25, key="anzahl_jahre"
-    )
     kwh = rechts.number_input(
-        "Geladene kWh", min_value=0.0, format="%.1f", key="kwh_gesamt"
+        "Geladene kWh", min_value=0.0, format="%.1f", key=f"kwh_{feld}"
     )
-    zeit_label = st.text_input("Bezeichnung", key="label_gesamt")
 
 # Verbrenner und Kraftstoffpreis
 with st.container(key="karte_kraftstoff"):
@@ -319,6 +403,11 @@ with st.container(key="karte_verbrauch"):
       "Verbrenner, l/100 km",
       min_value=0.0, step=0.5, format="%.1f", key="verbrauch_verbrenner",
   )
+  if nach_km:
+    st.caption(
+        "Beim Laden geht etwas Strom verloren. Nimmst du den Verbrauch aus"
+        " dem Bordcomputer, schlag rund 10 % drauf."
+    )
 
 # THG-Quote und Kfz-Steuer
 with st.container(key="karte_extras"):
@@ -337,9 +426,17 @@ with st.container(key="karte_extras"):
         "Kfz-Steuer des Verbrenners pro Jahr in €",
         min_value=0.0, step=10.0, format="%.2f", key="steuer_wert",
     )
+  if jahre is None and (thg_aktiv or steuer_aktiv):
+    jahre = st.number_input(
+        "Für wie viele Jahre?",
+        min_value=0.25, step=0.25, format="%.2f", key="anzahl_jahre",
+    )
 
 # Berechnung (läuft bei jeder Änderung automatisch)
-km = kwh / v_ev * 100
+if nach_km:
+  kwh = km * v_ev / 100
+else:
+  km = kwh / v_ev * 100
 laden = kwh * strom
 tanken = km / 100 * v_verb * spritpreis
 thg = s["thg_wert"] * jahre if thg_aktiv else 0.0
@@ -370,7 +467,8 @@ def posten(name, summe, farbe, teile):
 if kwh <= 0:
   ergebnis.markdown(
       '<div class="held"><div class="gross">0,00 €</div>'
-      '<div class="klein">Trag deine geladenen kWh ein.</div></div>',
+      f'<div class="klein">Trag deine {"gefahrenen km" if nach_km else "geladenen kWh"}'
+      " ein.</div></div>",
       unsafe_allow_html=True,
   )
 else:
@@ -383,7 +481,7 @@ else:
       f" {zahl(km, 0)} km</div></div>",
       unsafe_allow_html=True,
   )
-  teile_ev = [("Laden", laden)]
+  teile_ev = [(f"Laden ({zahl(kwh, 0)} kWh)", laden)]
   if thg_aktiv:
     teile_ev.append(("THG-Quote", -thg))
   teile_verb = [("Tanken", tanken)]
@@ -395,6 +493,54 @@ else:
         posten("E-Auto", summe_ev, "#8fc31f", teile_ev)
         + posten(sorte, summe_verb, "#0b3b36", teile_verb),
         unsafe_allow_html=True,
+    )
+
+  # PDF zum Speichern und Ausdrucken
+  if FPDF is None:
+    st.caption("Für den PDF-Knopf fehlt das Paket fpdf2 (pip install fpdf2).")
+  else:
+    quelle = s["preisquelle"]
+    if quelle == HEUTE:
+      herkunft = "Tagespreis"
+    elif quelle:
+      herkunft = f"Schnitt {PREISQUELLEN[quelle]} Monate"
+    else:
+      herkunft = "eigener Wert"
+    kraftstoff = "Diesel" if sorte == "Diesel" else "Super E10"
+    eingaben = [
+        ("Gefahrene Strecke" + ("" if nach_km else " (berechnet)"),
+         f"{zahl(km, 0)} km"),
+        ("Geladener Strom" + (" (berechnet)" if nach_km else ""),
+         f"{zahl(kwh, 1)} kWh"),
+        ("Netz-Strompreis", f"{zahl(strom, 3)} €/kWh"),
+        ("Verbrauch E-Auto", f"{zahl(v_ev, 1)} kWh/100 km"),
+        ("Verbrauch Verbrenner", f"{zahl(v_verb, 1)} l/100 km"),
+        (f"{kraftstoff} ({herkunft})", f"{zahl(spritpreis)} €/l"),
+    ]
+    if thg_aktiv:
+      eingaben.append(("THG-Prämie pro Jahr", f"{zahl(s['thg_wert'])} €"))
+    if steuer_aktiv:
+      eingaben.append(
+          ("Kfz-Steuer Verbrenner pro Jahr", f"{zahl(s['steuer_wert'])} €")
+      )
+    if modus == "Gesamt" and (thg_aktiv or steuer_aktiv):
+      eingaben.append(("Zeitraum", f"{zahl(jahre)} Jahre"))
+    dateiname = re.sub(r"[^\w-]+", "-", zeit_label).strip("-") or "Auswertung"
+    st.download_button(
+        "Als PDF speichern",
+        data=pdf_erstellen(
+            zeit_label,
+            "Mehrkosten mit dem E-Auto" if teurer else "Gespart mit dem E-Auto",
+            f"{zahl(abs(ersparnis))} €",
+            f"auf {zahl(km, 0)} gefahrenen Kilometern",
+            [
+                ("E-Auto", summe_ev, (143, 195, 31), teile_ev),
+                (sorte, summe_verb, (11, 59, 54), teile_verb),
+            ],
+            eingaben,
+        ),
+        file_name=f"E-Auto-Ersparnis-{dateiname}.pdf",
+        mime="application/pdf",
     )
 
 letzter = max(MONATSPREISE)
