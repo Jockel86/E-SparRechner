@@ -1,6 +1,7 @@
 import datetime
 import html
 import re
+from html.parser import HTMLParser
 import requests
 import streamlit as st
 
@@ -133,7 +134,8 @@ header[data-testid="stHeader"] {display: none;}
 )
 
 # ADAC-Monatsmittel in €/Liter: (Super E10, Diesel)
-# Neuen Monat einfach unten anhängen, die Durchschnitte rechnen sich selbst.
+# Reserve, falls die ADAC-Seite nicht erreichbar ist. Neue Monate holt sich
+# die App selbst, siehe adac_monatspreise().
 MONATSPREISE = {
     "2025-12": (1.653, 1.598),
     "2026-01": (1.739, 1.692),
@@ -163,11 +165,81 @@ def zahl(wert, stellen=2):
   return text.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+class TabellenLeser(HTMLParser):
+  """Sammelt alle Tabellenzeilen einer Seite als Listen von Zelltexten."""
+
+  def __init__(self):
+    super().__init__()
+    self.zeilen = []
+    self.in_zelle = False
+
+  def handle_starttag(self, tag, attrs):
+    if tag == "tr":
+      self.zeilen.append([])
+    elif tag in ("td", "th") and self.zeilen:
+      self.zeilen[-1].append("")
+      self.in_zelle = True
+
+  def handle_endtag(self, tag):
+    if tag in ("td", "th"):
+      self.in_zelle = False
+
+  def handle_data(self, data):
+    if self.in_zelle:
+      self.zeilen[-1][-1] += data
+
+
+def adac_tabelle_lesen(seite):
+  """Liest {"2026-01": (E10, Diesel), ...} aus der ADAC-Tabelle."""
+  leser = TabellenLeser()
+  leser.feed(seite)
+  gefunden = {"Super E10": {}, "Diesel": {}}
+  jahr = None
+  for zellen in leser.zeilen:
+    zellen = [" ".join(z.split()) for z in zellen]
+    kopf = zellen[0] if zellen else ""
+    treffer = re.fullmatch(r"Kraftstoffpreisentwicklung (\d{4})", kopf)
+    if treffer:
+      jahr = treffer.group(1)
+    elif jahr and kopf in gefunden and len(zellen) >= 13:
+      for monat, zelle in enumerate(zellen[1:13], start=1):
+        if not re.fullmatch(r"\d+[.,]\d+", zelle):
+          continue  # Monat noch leer
+        preis = float(zelle.replace(",", "."))
+        if preis > 10:  # ältere Jahre stehen in Cent
+          preis /= 100
+        if 0.8 < preis < 4:
+          gefunden[kopf][f"{jahr}-{monat:02d}"] = round(preis, 3)
+  e10, diesel = gefunden["Super E10"], gefunden["Diesel"]
+  return {m: (e10[m], diesel[m]) for m in e10 if m in diesel}
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def adac_monatspreise():
+  """Alle 6 Stunden frisch vom ADAC, leer wenn nicht erreichbar."""
+  try:
+    response = requests.get(
+        "https://www.adac.de/verkehr/tanken-kraftstoff-antrieb/deutschland/"
+        "kraftstoffpreisentwicklung/",
+        headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "de"},
+        timeout=6,
+    )
+    response.raise_for_status()
+    return adac_tabelle_lesen(response.text)
+  except (requests.RequestException, ValueError, TypeError):
+    return {}
+
+
+def monatspreise():
+  """Feste Werte, ergänzt und überschrieben durch die vom ADAC."""
+  return {**MONATSPREISE, **adac_monatspreise()}
+
+
 def historischer_schnitt(sorte, anzahl_monate):
   """Durchschnitt der letzten Monate und die tatsächlich genutzte Anzahl."""
   spalte = 1 if sorte == "Diesel" else 0
-  monate = sorted(MONATSPREISE)[-anzahl_monate:]
-  preise = [MONATSPREISE[m][spalte] for m in monate]
+  alle = monatspreise()
+  preise = [alle[m][spalte] for m in sorted(alle)[-anzahl_monate:]]
   return round(sum(preise) / len(preise), 2), len(preise)
 
 
@@ -288,6 +360,71 @@ def preis_von_hand():
   st.session_state["preis_warnung"] = None
 
 
+# Was in der Internetadresse der App gespeichert wird. So kann jeder die Seite
+# mit seinen eigenen Werten auf den Home-Bildschirm legen.
+URL_ZAHLEN = {  # Kürzel: (Feld, kleinster, größter erlaubter Wert)
+    "strom": ("strompreis", 0.0, 5.0),
+    "ev": ("verbrauch_ev", 0.1, 200.0),
+    "vb": ("verbrauch_verbrenner", 0.0, 100.0),
+    "thg_euro": ("thg_wert", 0.0, 10000.0),
+    "steuer_euro": ("steuer_wert", 0.0, 10000.0),
+}
+URL_AUSWAHL = {  # Kürzel: (Feld, {Text in der Adresse: Wert in der App})
+    "zeitraum": (
+        "zeitraum_modus",
+        {"monat": "Monat", "jahr": "Jahr", "gesamt": "Gesamt"},
+    ),
+    "eingabe": ("eingabe_art", {"kwh": "kWh geladen", "km": "km gefahren"}),
+    "sorte": ("sorte", {"benzin": "Benzin", "diesel": "Diesel"}),
+    "preis": (
+        "preisquelle",
+        {"heute": HEUTE, "3": "3 Mon.", "6": "6 Mon.", "12": "12 Mon."},
+    ),
+    "thg": ("thg_aktiv", {"ja": True, "nein": False}),
+    "steuer": ("steuer_aktiv", {"ja": True, "nein": False}),
+}
+
+
+def werte_aus_adresse():
+  """Gültige Werte aus der Adresse, alles andere wird ignoriert."""
+  werte = {}
+  for kuerzel, (feld, auswahl) in URL_AUSWAHL.items():
+    text = st.query_params.get(kuerzel)
+    if text in auswahl:
+      werte[feld] = auswahl[text]
+  for kuerzel, (feld, minimum, maximum) in URL_ZAHLEN.items():
+    try:
+      wert = float(st.query_params.get(kuerzel, ""))
+    except ValueError:
+      continue
+    if minimum <= wert <= maximum:
+      werte[feld] = wert
+  return werte
+
+
+def werte_in_adresse():
+  """Schreibt alles in die Adresse, was vom Startwert abweicht."""
+  standard = {
+      **STANDARDWERTE,
+      "verbrauch_verbrenner": STANDARD_VERBRAUCH[st.session_state["sorte"]],
+  }
+  neu = {}
+  for kuerzel, (feld, auswahl) in URL_AUSWAHL.items():
+    for text, wert in auswahl.items():
+      if st.session_state[feld] == wert != standard[feld]:
+        neu[kuerzel] = text
+  for kuerzel, (feld, _, _) in URL_ZAHLEN.items():
+    if st.session_state[feld] != standard[feld]:
+      neu[kuerzel] = f"{st.session_state[feld]:g}"
+  for kuerzel in [*URL_AUSWAHL, *URL_ZAHLEN]:
+    if kuerzel in st.query_params and kuerzel not in neu:
+      del st.query_params[kuerzel]
+  geaendert = {k: v for k, v in neu.items() if st.query_params.get(k) != v}
+  if geaendert:
+    st.query_params.update(geaendert)
+  return bool(neu)
+
+
 # Startwerte
 heute = datetime.date.today()
 erster_start = "kraftstoffpreis" not in st.session_state
@@ -298,6 +435,7 @@ STANDARDWERTE = {
     "kwh_monat": 250.0,
     "kwh_jahr": 3000.0,
     "kwh_gesamt": 10000.0,
+    "zeitraum_modus": "Monat",
     "eingabe_art": "kWh geladen",
     "km_monat": 1250.0,
     "km_jahr": 15000.0,
@@ -317,7 +455,13 @@ STANDARDWERTE = {
 }
 # Das Zurückschreiben sorgt dafür, dass Eingaben erhalten bleiben, auch wenn
 # ein Feld zwischendurch ausgeblendet ist.
-for name, standard in STANDARDWERTE.items():
+startwerte = dict(STANDARDWERTE)
+if erster_start:
+  gespeichert = werte_aus_adresse()
+  if gespeichert.get("sorte") == "Diesel":
+    startwerte["verbrauch_verbrenner"] = STANDARD_VERBRAUCH["Diesel"]
+  startwerte.update(gespeichert)
+for name, standard in startwerte.items():
   st.session_state[name] = st.session_state.get(name, standard)
 if erster_start:
   preis_holen()
@@ -549,8 +693,14 @@ else:
         mime="application/pdf",
     )
 
-letzter = max(MONATSPREISE)
+if werte_in_adresse():
+  st.caption(
+      "Tipp: Leg die Seite jetzt auf den Home-Bildschirm, dann sind deine"
+      " Einstellungen beim nächsten Öffnen schon drin."
+  )
+letzter = max(monatspreise())
 st.caption(
     "Tagespreis: benzinpreis-aktuell.de. Durchschnitte: ADAC-Monatsmittel,"
-    f" Stand {letzter[5:]}/{letzter[:4]}."
+    f" Stand {letzter[5:]}/{letzter[:4]}"
+    f" ({'automatisch geholt' if adac_monatspreise() else 'fest hinterlegt'})."
 )
