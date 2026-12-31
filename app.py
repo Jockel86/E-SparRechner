@@ -359,6 +359,28 @@ with st.container(key="karte_zeitraum"):
         "Geladene kWh", min_value=0.0, format="%.1f", key=f"kwh_{feld}"
     )
 
+# Strompreis und Verbrauch
+with st.container(key="karte_verbrauch"):
+  st.header("Strom & Verbrauch")
+  strom = st.number_input(
+      "Netz-Strompreis in €/kWh",
+      min_value=0.0, step=0.01, format="%.3f", key="strompreis",
+  )
+  links, rechts = st.columns(2)
+  v_ev = links.number_input(
+      "E-Auto, kWh/100 km",
+      min_value=0.1, step=0.5, format="%.1f", key="verbrauch_ev",
+  )
+  v_verb = rechts.number_input(
+      "Verbrenner, l/100 km",
+      min_value=0.0, step=0.5, format="%.1f", key="verbrauch_verbrenner",
+  )
+  if nach_km:
+    st.caption(
+        "Beim Laden geht etwas Strom verloren. Nimmst du den Verbrauch aus"
+        " dem Bordcomputer, schlag rund 10 % drauf."
+    )
+
 # Verbrenner und Kraftstoffpreis
 with st.container(key="karte_kraftstoff"):
   st.header("Kraftstoff")
@@ -386,28 +408,6 @@ with st.container(key="karte_kraftstoff"):
   )
   if s["preis_warnung"]:
     st.caption(s["preis_warnung"])
-
-# Strompreis und Verbrauch
-with st.container(key="karte_verbrauch"):
-  st.header("Strom & Verbrauch")
-  strom = st.number_input(
-      "Netz-Strompreis in €/kWh",
-      min_value=0.0, step=0.01, format="%.3f", key="strompreis",
-  )
-  links, rechts = st.columns(2)
-  v_ev = links.number_input(
-      "E-Auto, kWh/100 km",
-      min_value=0.1, step=0.5, format="%.1f", key="verbrauch_ev",
-  )
-  v_verb = rechts.number_input(
-      "Verbrenner, l/100 km",
-      min_value=0.0, step=0.5, format="%.1f", key="verbrauch_verbrenner",
-  )
-  if nach_km:
-    st.caption(
-        "Beim Laden geht etwas Strom verloren. Nimmst du den Verbrauch aus"
-        " dem Bordcomputer, schlag rund 10 % drauf."
-    )
 
 # THG-Quote und Kfz-Steuer
 with st.container(key="karte_extras"):
