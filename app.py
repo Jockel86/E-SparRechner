@@ -27,7 +27,7 @@ html {color-scheme: light;}
   color: var(--tinte); font-family: -apple-system, "SF Pro Display",
   "Segoe UI", Roboto, sans-serif !important;}
 header[data-testid="stHeader"] {display: none;}
-.block-container {max-width: 30rem; padding: 1.1rem 1rem 3rem;}
+.block-container {max-width: 30rem; padding: 1.1rem 1rem 6rem;}
 [data-testid="stCaptionContainer"] p {color: var(--leise) !important;}
 .kopf {display: flex; justify-content: space-between; align-items: baseline;
        font-weight: 700; font-size: clamp(.9rem, 4.2vw, 1.05rem);
@@ -36,14 +36,19 @@ header[data-testid="stHeader"] {display: none;}
 
 /* Ergebnis: bleibt beim Scrollen oben stehen */
 .st-key-ergebnis, div:has(> .st-key-ergebnis) {
-  position: sticky; top: .5rem; z-index: 50;}
+  position: sticky; top: 1rem; z-index: 50;}
+/* Verdeckt, was beim Scrollen oberhalb der grünen Karte durchscheint */
+.st-key-ergebnis::before {content: ""; position: absolute; z-index: -1;
+  top: -5rem; bottom: 50%; left: -1rem; right: -1rem;
+  background: var(--grund);}
+[data-testid="stElementContainer"]:has(.kopf) {position: relative; z-index: 60;}
 [data-testid="stMarkdownContainer"]:has(> .kopf, > .held, > .posten) {
   margin-bottom: 0 !important;}
 .held {background: var(--petrol) !important; color: #fff; border-radius: 24px;
-       padding: 1.1rem 1.35rem 1.2rem;
+       padding: .8rem 1.35rem .9rem;
        box-shadow: 0 10px 28px rgba(11,59,54,.28);}
 .held .klein {font-size: .9rem; color: #c4d6d1;}
-.held .gross {font-size: 2.9rem; font-weight: 700; line-height: 1.15;
+.held .gross {font-size: 2.6rem; font-weight: 700; line-height: 1.15;
               letter-spacing: -.035em; color: var(--limette);
               font-variant-numeric: tabular-nums;}
 .held.teurer .gross {color: var(--koralle);}
@@ -96,6 +101,7 @@ header[data-testid="stHeader"] {display: none;}
   outline: 2px solid var(--petrol); outline-offset: 2px;}
 
 /* Schalter */
+.st-key-karte_extras {gap: .4rem !important;}
 [data-testid="stCheckbox"] label {min-height: 2.5rem; align-items: center;}
 [data-testid="stCheckbox"] label p {font-size: 1rem; color: var(--tinte);}
 [data-testid="stCheckbox"] label > div:first-of-type {background: #c3cecb;}
@@ -497,7 +503,7 @@ else:
 
   # PDF zum Speichern und Ausdrucken
   if FPDF is None:
-    st.caption("Für den PDF-Knopf fehlt das Paket fpdf2 (pip install fpdf2).")
+    st.caption("PDF-Knopf fehlt: fpdf2 in die requirements.txt eintragen.")
   else:
     quelle = s["preisquelle"]
     if quelle == HEUTE:
